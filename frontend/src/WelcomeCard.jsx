@@ -33,7 +33,7 @@ const STEPS = [
   {
     n: 4,
     title: 'Review + Export',
-    desc: 'Preview the generated YAML and export to the deployment directory or download the files for rhis-builder-satellite.',
+    desc: 'Preview the generated YAML and export to the deployment directory or download the files for rhis-builder.',
   },
 ];
 
@@ -66,11 +66,12 @@ export default function WelcomeCard({ onLoad }) {
           {/* ── Workflow overview ── */}
           <GridItem span={deployments.length > 0 ? 8 : 12}>
             <Title headingLevel="h2" size="xl" style={{ marginBottom: '0.5rem' }}>
-              Welcome to RHIS Builder
+              See it. Stage it. Ship it.
             </Title>
             <p style={{ color: '#6a6e73', marginBottom: '1.25rem' }}>
-              Build a deployment configuration in four steps, then export YAML files for
-              rhis-builder-satellite.
+              Build a deployment configuration to automate your content delivery and
+              testing using the simple steps below, then export the YAML configuration
+              for rhis-builder to implement.
             </p>
             <div style={{ display: 'flex', flexDirection: 'column', gap: '0.875rem' }}>
               {STEPS.map(s => (
