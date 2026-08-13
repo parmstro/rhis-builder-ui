@@ -15,6 +15,11 @@ db.exec(`
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
   );
+
+  CREATE TABLE IF NOT EXISTS session_lock (
+    token     TEXT NOT NULL,
+    last_seen INTEGER NOT NULL
+  );
 `);
 
 export function getKey(key) {
@@ -29,4 +34,17 @@ export function setKey(key, value) {
 
 export function clearSession() {
   db.prepare('DELETE FROM session').run();
+}
+
+export function getLock() {
+  return db.prepare('SELECT token, last_seen FROM session_lock').get() ?? null;
+}
+
+export function setLock(token, lastSeen) {
+  db.prepare('DELETE FROM session_lock').run();
+  db.prepare('INSERT INTO session_lock (token, last_seen) VALUES (?, ?)').run(token, lastSeen);
+}
+
+export function clearLock() {
+  db.prepare('DELETE FROM session_lock').run();
 }

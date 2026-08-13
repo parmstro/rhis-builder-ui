@@ -1,4 +1,5 @@
 FROM registry.access.redhat.com/ubi9/nodejs-22:latest AS frontend-build
+USER root
 WORKDIR /app/frontend
 COPY frontend/package*.json ./
 RUN npm ci
@@ -6,6 +7,7 @@ COPY frontend/ ./
 RUN npm run build
 
 FROM registry.access.redhat.com/ubi9/nodejs-22:latest
+USER root
 WORKDIR /app
 
 COPY backend/package*.json ./backend/

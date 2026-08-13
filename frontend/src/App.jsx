@@ -17,7 +17,7 @@ import ComponentsView  from './ComponentsView.jsx';
 import SOEView         from './SOEView.jsx';
 import ReviewView      from './ReviewView.jsx';
 
-const HEARTBEAT_MS = 30_000;
+const HEARTBEAT_MS = 12_000;
 
 export default function App() {
   const [activeTab, setActiveTab]               = useState('site');
@@ -135,11 +135,26 @@ export default function App() {
 
     init();
 
+    // sendBeacon fires reliably on tab close; fetch in a cleanup does not.
+    // The token goes in the body because sendBeacon cannot set custom headers.
+    function beaconRelease() {
+      const token = getToken();
+      if (!token) return;
+      navigator.sendBeacon(
+        '/api/session/release',
+        new Blob(
+          [JSON.stringify({ token })],
+          { type: 'application/json' }
+        )
+      );
+    }
+    window.addEventListener('beforeunload', beaconRelease);
+
     return () => {
       cancelled = true;
       setClaimingSession(false);
       clearInterval(heartbeatRef.current);
-      // Best-effort release on unmount (tab close / navigation away)
+      window.removeEventListener('beforeunload', beaconRelease);
       api.sessionRelease().catch(() => {});
     };
   // eslint-disable-next-line react-hooks/exhaustive-deps

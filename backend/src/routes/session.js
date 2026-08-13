@@ -39,9 +39,10 @@ router.put('/heartbeat', (req, res) => {
   res.json({ ok: true });
 });
 
-// POST /api/session/release — clean shutdown; data is preserved
+// POST /api/session/release — clean shutdown; data is preserved.
+// Accepts token from X-Session-Token header or request body (body used by sendBeacon).
 router.post('/release', (req, res) => {
-  const token = req.headers['x-session-token'];
+  const token = req.headers['x-session-token'] ?? req.body?.token;
   release(token);
   logger.info('Session released');
   res.json({ ok: true });
