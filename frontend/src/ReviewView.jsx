@@ -39,16 +39,24 @@ function soeSelectionsYaml(selections, catalog) {
   for (const sel of selections) {
     const entry = catalog.find(e => e.id === sel.id);
     lines.push(`  - id: ${sel.id}`);
-    if (sel.arch) lines.push(`    arch: ${sel.arch}`);
-    if (entry)    lines.push(`    # ${entry.name}`);
+    if (sel.arch)      lines.push(`    arch: ${sel.arch}`);
+    if (sel.eus_minor) lines.push(`    eus_minor: ${sel.eus_minor}`);
+    if (entry)         lines.push(`    # ${instanceLabel(entry, sel.eus_minor)}`);
     const opts = sel.options ?? {};
     for (const [k, v] of Object.entries(opts)) {
-      if (v !== null && v !== undefined && v !== '') {
+      if (v === null || v === undefined || v === '') continue;
+      if (Array.isArray(v)) {
+        if (v.length > 0) lines.push(`    ${k}: ${JSON.stringify(v)}`);
+      } else {
         lines.push(`    ${k}: ${JSON.stringify(v)}`);
       }
     }
   }
   return lines.join('\n');
+}
+
+function instanceLabel(entry, eus_minor) {
+  return eus_minor ? `${entry.name} EUS ${eus_minor}` : entry.name;
 }
 
 function inventoryBasevarsYaml(site, components) {
@@ -84,7 +92,7 @@ function computeDiskEstimate(selections, catalog) {
     const base  = entry.disk_estimate_gb?.[sel.arch] ?? 0;
     let   extra = 0;
 
-    if (sel.options?.eus_enabled) {
+    if (sel.eus_minor) {
       extra = entry.eus_minor_estimate_gb?.[sel.arch] ?? 0;
       if (extra > 0) hasEus = true;
     }
@@ -186,9 +194,10 @@ export default function ReviewView({
                         {soeSelections.map(sel => {
                           const entry = catalog.find(e => e.id === sel.id);
                           if (!entry) return null;
+                          const label = instanceLabel(entry, sel.eus_minor);
                           return (
-                            <Label key={`${sel.id}-${sel.arch}`} isCompact>
-                              {entry.name}{sel.arch ? ` (${sel.arch})` : ''}
+                            <Label key={`${sel.id}-${sel.arch}-${sel.eus_minor ?? 'null'}`} isCompact>
+                              {label}{sel.arch ? ` (${sel.arch})` : ''}
                             </Label>
                           );
                         })}
@@ -208,7 +217,7 @@ export default function ReviewView({
       <Split hasGutter>
         <SplitItem isFilled>
           <Card style={{ marginBottom: '1rem' }}>
-            <CardTitle>inventory_basevars.yml</CardTitle>
+            <CardTitle>{domain !== '(not set)' ? `${domain}_inventory_basevars.yml` : 'inventory_basevars.yml'}</CardTitle>
             <CardBody style={{ padding: 0 }}>
               <YamlBlock content={inventoryBasevarsYaml(siteConfig, componentsConfig)} />
             </CardBody>
@@ -216,7 +225,7 @@ export default function ReviewView({
         </SplitItem>
         <SplitItem isFilled>
           <Card style={{ marginBottom: '1rem' }}>
-            <CardTitle>soe_selections.yml</CardTitle>
+            <CardTitle>{domain !== '(not set)' ? `${domain}_soe_selections.yml` : 'soe_selections.yml'}</CardTitle>
             <CardBody style={{ padding: 0 }}>
               <YamlBlock content={soeSelectionsYaml(soeSelections, catalog)} />
             </CardBody>

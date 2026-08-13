@@ -1,14 +1,19 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   ActionGroup,
   Button,
   Checkbox,
   Form,
   FormGroup,
+  FormSelect,
+  FormSelectOption,
   FormSection,
+  Label,
+  Radio,
   TextInput,
   Title,
 } from '@patternfly/react-core';
+import { api } from './api.js';
 
 // ── CIDR ↔ netmask conversion ─────────────────────────────────────────────────
 
@@ -34,12 +39,150 @@ function netmaskToCidr(mask) {
   return String(m[1].length);
 }
 
+// ── UpstreamDeploymentPicker ──────────────────────────────────────────────────
+// Single-select: a disconnected deployment has exactly one upstream.
+// Shows known saved deployments in a dropdown; "Other…" reveals a text input.
+// Value is stored as basevars_upstream_connected_deployment: [domain] (single-element list).
+
+function UpstreamDeploymentPicker({ id, value, onChange, knownDomains }) {
+  const current = Array.isArray(value) ? (value[0] ?? '') : (value ?? '');
+
+  // showManual must be local state — deriving it from `current` causes it to
+  // collapse back to false the moment onChange([]) fires with an empty manual value.
+  const startOther = current !== '' && !knownDomains.includes(current);
+  const [showManual, setShowManual] = useState(startOther);
+  const [manual, setManual]         = useState(startOther ? current : '');
+
+  const SELECT_OTHER = '__other__';
+
+  const handleSelect = (_, v) => {
+    if (v === SELECT_OTHER) {
+      setShowManual(true);
+      // Don't call onChange yet — wait for the user to type something
+    } else {
+      setShowManual(false);
+      setManual('');
+      onChange(v ? [v] : []);
+    }
+  };
+
+  const handleManual = (_, v) => {
+    setManual(v);
+    onChange(v.trim() ? [v.trim()] : []);
+  };
+
+  const selectValue = showManual ? SELECT_OTHER : current;
+
+  return (
+    <div>
+      <FormSelect id={id} value={selectValue} onChange={handleSelect} style={{ maxWidth: 400 }}>
+        <FormSelectOption value="" label="— select a deployment —" />
+        {knownDomains.map(d => (
+          <FormSelectOption key={d} value={d} label={d} />
+        ))}
+        <FormSelectOption value={SELECT_OTHER} label="Other (enter manually)…" />
+      </FormSelect>
+
+      {showManual && (
+        <TextInput
+          id={`${id}-manual`}
+          value={manual}
+          onChange={handleManual}
+          placeholder="connected.domain.name"
+          style={{ maxWidth: 400, marginTop: '0.5rem' }}
+          autoFocus
+        />
+      )}
+
+      {current && (
+        <p style={{ fontSize: '0.8125rem', color: '#6a6e73', marginTop: '0.375rem' }}>
+          Will set <code>basevars_upstream_connected_deployment: [{current}]</code>
+        </p>
+      )}
+    </div>
+  );
+}
+
+// ── DownstreamDeploymentList ──────────────────────────────────────────────────
+// Multi-select: one connected deployment can feed multiple disconnected deployments,
+// and in future a disconnected deployment may feed further downstream sites.
+// Shows known saved deployments as checkboxes; free-text entry for unlisted domains.
+
+function DownstreamDeploymentList({ id, value, onChange, knownDomains }) {
+  const [draft, setDraft] = useState('');
+  const selected = value ?? [];
+
+  const toggle = (domain) => {
+    const next = selected.includes(domain)
+      ? selected.filter(d => d !== domain)
+      : [...selected, domain];
+    onChange(next);
+  };
+
+  const addDraft = () => {
+    const d = draft.trim();
+    if (!d || selected.includes(d)) { setDraft(''); return; }
+    onChange([...selected, d]);
+    setDraft('');
+  };
+
+  const remove = (domain) => onChange(selected.filter(d => d !== domain));
+  const manualDomains = selected.filter(d => !knownDomains.includes(d));
+
+  return (
+    <div>
+      {knownDomains.length > 0 && (
+        <div style={{ marginBottom: '0.5rem' }}>
+          {knownDomains.map(d => (
+            <Checkbox
+              key={d}
+              id={`${id}-${d}`}
+              label={d}
+              isChecked={selected.includes(d)}
+              onChange={() => toggle(d)}
+              style={{ marginBottom: '0.25rem' }}
+            />
+          ))}
+        </div>
+      )}
+
+      {manualDomains.length > 0 && (
+        <div style={{ display: 'flex', gap: '0.375rem', flexWrap: 'wrap', marginBottom: '0.5rem' }}>
+          {manualDomains.map(d => (
+            <Label key={d} isCompact onClose={() => remove(d)}>{d}</Label>
+          ))}
+        </div>
+      )}
+
+      <div style={{ display: 'flex', gap: '0.5rem', marginTop: '0.375rem' }}>
+        <TextInput
+          id={`${id}-draft`}
+          value={draft}
+          onChange={(_, v) => setDraft(v)}
+          onKeyDown={e => e.key === 'Enter' && addDraft()}
+          placeholder="Enter domain name…"
+          style={{ flex: 1, maxWidth: 360 }}
+        />
+        <Button variant="secondary" size="sm" onClick={addDraft} isDisabled={!draft.trim()}>
+          Add
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 // ── SiteView ──────────────────────────────────────────────────────────────────
 
 export default function SiteView({ config, onChange, onNext }) {
   // Local draft for the NTP textarea — preserves trailing newlines while typing.
   // null means "use the array from config"; a string means the user is mid-edit.
   const [ntpDraft, setNtpDraft] = useState(null);
+  const [knownDomains, setKnownDomains] = useState([]);
+
+  // Load saved deployments once so pairing fields can suggest known domains.
+  useEffect(() => {
+    api.listDeployments().then(r => setKnownDomains(r.deployments ?? [])).catch(() => {});
+  }, []);
 
   const set = (key, value) => onChange({ ...config, [key]: value });
 
@@ -160,18 +303,93 @@ export default function SiteView({ config, onChange, onNext }) {
         </FormSection>
 
         <FormSection title="Deployment type">
-          <FormGroup fieldId="disconnected">
-            <Checkbox
-              id="disconnected"
-              label="Disconnected (air-gapped) deployment"
+          <FormGroup fieldId="deployment-type">
+            <Radio
+              id="type-connected"
+              name="deployment-type"
+              label="Connected"
+              description="This deployment syncs content directly from the Red Hat CDN."
+              isChecked={!(config.basevars_disconnected_domain ?? false)}
+              onChange={() => set('basevars_disconnected_domain', false)}
+            />
+            <Radio
+              id="type-disconnected"
+              name="deployment-type"
+              label="Disconnected"
+              description="This deployment is air-gapped and receives content from an upstream connected deployment."
               isChecked={config.basevars_disconnected_domain ?? false}
-              onChange={(_, v) => set('basevars_disconnected_domain', v)}
+              onChange={() => set('basevars_disconnected_domain', true)}
+              style={{ marginTop: '0.5rem' }}
             />
           </FormGroup>
         </FormSection>
 
+        <FormSection title="Deployment pairing">
+          {config.basevars_disconnected_domain ? (
+            <>
+              <FormGroup
+                label="Upstream connected deployment"
+                isRequired
+                fieldId="upstream"
+                helperText="The connected (lowside) deployment in this inventory that exports content to this air-gapped site."
+              >
+                <UpstreamDeploymentPicker
+                  id="upstream"
+                  value={config.basevars_upstream_connected_deployment ?? []}
+                  onChange={v => set('basevars_upstream_connected_deployment', v)}
+                  knownDomains={knownDomains.filter(
+                    d => d !== (config.basevars_global_domain_name ?? '')
+                  )}
+                />
+              </FormGroup>
+              <FormGroup
+                label="Add downstream disconnected deployment(s)"
+                fieldId="downstream-dis"
+                helperText="Optional. Set if this disconnected site itself exports content further downstream (grandfather–father–son topology)."
+              >
+                <DownstreamDeploymentList
+                  id="downstream-dis"
+                  value={config.basevars_downstream_disconnected_deployment ?? []}
+                  onChange={v => set('basevars_downstream_disconnected_deployment', v)}
+                  knownDomains={knownDomains.filter(
+                    d => d !== (config.basevars_global_domain_name ?? '')
+                  )}
+                />
+              </FormGroup>
+            </>
+          ) : (
+            <FormGroup
+              label="Add downstream disconnected deployment(s)"
+              fieldId="downstream-con"
+              helperText="The air-gapped (highside) deployment(s) this connected site exports content to. Upstream is always the Red Hat CDN."
+            >
+              <DownstreamDeploymentList
+                id="downstream-con"
+                value={config.basevars_downstream_disconnected_deployment ?? []}
+                onChange={v => set('basevars_downstream_disconnected_deployment', v)}
+                knownDomains={knownDomains.filter(
+                  d => d !== (config.basevars_global_domain_name ?? '')
+                )}
+              />
+            </FormGroup>
+          )}
+        </FormSection>
+
         <ActionGroup>
-          <Button variant="primary" onClick={onNext}>
+          <Button
+            variant="primary"
+            onClick={onNext}
+            isDisabled={
+              config.basevars_disconnected_domain &&
+              (config.basevars_upstream_connected_deployment ?? []).length === 0
+            }
+            title={
+              config.basevars_disconnected_domain &&
+              (config.basevars_upstream_connected_deployment ?? []).length === 0
+                ? 'Select an upstream connected deployment before continuing'
+                : undefined
+            }
+          >
             Next: Components
           </Button>
         </ActionGroup>

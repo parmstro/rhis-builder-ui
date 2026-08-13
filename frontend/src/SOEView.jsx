@@ -11,13 +11,10 @@ import {
   EmptyState,
   EmptyStateBody,
   FormGroup,
-  FormSelect,
-  FormSelectOption,
   Label,
   SearchInput,
   Split,
   SplitItem,
-  Switch,
   Tab,
   Tabs,
   TabTitleText,
@@ -33,6 +30,14 @@ const STATUS_COLOUR = {
   deprecated:   'grey',
 };
 
+// ── Entry identity ────────────────────────────────────────────────────────────
+// Basket entries are uniquely identified by (id, arch, eus_minor).
+// eus_minor null/undefined both represent the streaming instance.
+
+function instanceKey(id, eus_minor) {
+  return `${id}::${eus_minor ?? 'null'}`;
+}
+
 // ── Arch resolution ───────────────────────────────────────────────────────────
 
 function entryArchs(entry) {
@@ -42,15 +47,12 @@ function entryArchs(entry) {
   return entry.architectures ?? [];
 }
 
-// Ordered list of arches present anywhere in the catalog.
 function deriveArchTabs(catalog) {
   const ORDER = ['x86_64', 'aarch64', 'ppc64le', 's390x'];
   const seen = new Set(catalog.flatMap(entryArchs));
   return ORDER.filter(a => seen.has(a));
 }
 
-// Returns true if this entry should appear in the given arch tab.
-// Layered entries with no explicit architectures inherit from their required base.
 function entrySupportsArch(entry, arch, catalog) {
   const archs = entryArchs(entry);
   if (archs.length > 0) return archs.includes(arch);
@@ -60,14 +62,33 @@ function entrySupportsArch(entry, arch, catalog) {
   });
 }
 
-// ── Dependency helpers ────────────────────────────────────────────────────────
+// ── Basket instance label (for basket panel display) ──────────────────────────
 
-// Returns the ordered list of dependency IDs that are not yet in selectedIds,
-// walking the requires chain recursively. Result is base-first so dependencies
-// are added before the entries that need them.
-function collectRequirements(id, catalog, selectedIds) {
+function instanceLabel(entry, eus_minor) {
+  return eus_minor ? `${entry.name} EUS ${eus_minor}` : entry.name;
+}
+
+// ── Default options builders ──────────────────────────────────────────────────
+
+function buildDefaultStreamingOptions(entry, arch) {
+  if (entry.type !== 'base') return {};
+  const archDef = (entry.os?.architectures ?? []).find(a => a.id === arch);
+  const def = archDef?.kickstart_default;
+  return { kickstart_versions: def ? [def] : [] };
+}
+
+function buildDefaultEUSOptions(eus_minor) {
+  return { kickstart_version: eus_minor };
+}
+
+// ── Dependency collection ─────────────────────────────────────────────────────
+// Returns streaming dep IDs not yet in streamingInBasketIds, base-first.
+// Only resolves streaming (eus_minor: null) dependencies — EUS base instances
+// must be added explicitly by the operator.
+
+function collectStreamingRequirements(id, catalog, streamingInBasketIds) {
   const result = [];
-  const seen = new Set(selectedIds);
+  const seen = new Set(streamingInBasketIds);
   seen.add(id);
 
   function walk(eid) {
@@ -75,7 +96,7 @@ function collectRequirements(id, catalog, selectedIds) {
     for (const rid of e?.requires ?? []) {
       if (!seen.has(rid)) {
         seen.add(rid);
-        walk(rid);       // depth-first: deepest deps come first
+        walk(rid);
         result.push(rid);
       }
     }
@@ -84,85 +105,152 @@ function collectRequirements(id, catalog, selectedIds) {
   return result;
 }
 
-// ── BundleOptions ─────────────────────────────────────────────────────────────
-// Single-arch context — no iteration needed.
+// ── StreamingOptions ──────────────────────────────────────────────────────────
+// Multi-select kickstart version checkboxes for streaming base instances.
 
-function BundleOptions({ entry, arch, options, onChange }) {
-  const set = (key, value) => onChange({ ...options, [key]: value });
+function StreamingOptions({ entry, arch, options, onChange }) {
   const archDef = (entry.os?.architectures ?? []).find(a => a.id === arch);
-  const eusAvailable = entry.os?.eus?.available ?? false;
-
   if (!archDef) return null;
+
+  const selected = options.kickstart_versions ?? [];
+  const toggleVersion = (ver) => {
+    const next = selected.includes(ver)
+      ? selected.filter(v => v !== ver)
+      : [...selected, ver];
+    onChange({ ...options, kickstart_versions: next });
+  };
 
   return (
     <div
       style={{ marginTop: '0.75rem', paddingTop: '0.75rem', borderTop: '1px solid #d2d2d2' }}
       onClick={e => e.stopPropagation()}
     >
-      <FormGroup label={`${arch} kickstart version`} fieldId={`ks-${entry.id}-${arch}`}
-        style={{ marginBottom: '0.5rem' }}>
-        <FormSelect
-          id={`ks-${entry.id}-${arch}`}
-          value={options.kickstart_version ?? archDef.kickstart_default ?? ''}
-          onChange={(_, v) => set('kickstart_version', v)}
-          style={{ maxWidth: 160 }}
-        >
-          {(archDef.kickstart_versions ?? [archDef.kickstart_default]).map(ver => (
-            <FormSelectOption key={ver} value={ver} label={ver} />
+      <FormGroup label={`${arch} kickstart versions`} fieldId={`ks-${entry.id}-${arch}`}>
+        <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap', marginTop: '0.25rem' }}>
+          {(archDef.kickstart_versions ?? []).map(ver => (
+            <Checkbox
+              key={ver}
+              id={`ks-${entry.id}-${arch}-${ver}`}
+              label={ver}
+              isChecked={selected.includes(ver)}
+              onChange={() => toggleVersion(ver)}
+            />
           ))}
-        </FormSelect>
+        </div>
       </FormGroup>
+    </div>
+  );
+}
 
-      {eusAvailable && (
-        <FormGroup label="EUS (Extended Update Support)" fieldId={`eus-${entry.id}-${arch}`}
-          style={{ marginBottom: '0.5rem' }}>
-          <Switch
-            id={`eus-${entry.id}-${arch}`}
-            label="EUS enabled"
-            labelOff="EUS disabled"
-            isChecked={options.eus_enabled ?? false}
-            onChange={(_, v) => set('eus_enabled', v)}
-          />
-          {options.eus_enabled && (
-            <FormSelect
-              value={options.eus_minor ?? ''}
-              onChange={(_, v) => set('eus_minor', v)}
-              style={{ maxWidth: 120, marginTop: '0.375rem' }}
-            >
-              <FormSelectOption value="" label="Select EUS minor…" isDisabled />
-              {(entry.os?.eus?.supported_minors ?? []).map(m => (
-                <FormSelectOption key={m} value={m} label={m} />
-              ))}
-            </FormSelect>
-          )}
-        </FormGroup>
+// ── EUSInstanceRow ────────────────────────────────────────────────────────────
+// Read-only display for an EUS base instance's locked kickstart version.
+
+function EUSInstanceRow({ eus_minor, isLocked, onRemove }) {
+  return (
+    <div
+      style={{
+        marginTop: '0.5rem',
+        paddingTop: '0.5rem',
+        borderTop: '1px solid #d2d2d2',
+        fontSize: '0.875rem',
+        color: '#6a6e73',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+      }}
+      onClick={e => e.stopPropagation()}
+    >
+      <span>EUS {eus_minor} — kickstart locked to <strong>{eus_minor}</strong></span>
+      {isLocked ? (
+        <span
+          title="Required by a selected layered SOE"
+          style={{ cursor: 'help', padding: '0 0.375rem' }}
+        >
+          🔒
+        </span>
+      ) : (
+        <Button variant="plain" size="sm" onClick={onRemove} aria-label={`Remove EUS ${eus_minor}`}>
+          ✕
+        </Button>
       )}
+    </div>
+  );
+}
+
+// ── EUSMinorButtons ───────────────────────────────────────────────────────────
+// Inline row of "Add minor" buttons for available EUS minors.
+// availableMinors: all minors that can be added (base: from catalog; layered: from basket)
+// inBasketMinors:  minors already in basket for this entry
+
+function EUSMinorButtons({ availableMinors, inBasketMinors, onAdd }) {
+  if (availableMinors.length === 0) return null;
+
+  return (
+    <div
+      style={{ marginTop: '0.75rem', paddingTop: '0.75rem', borderTop: '1px solid #d2d2d2' }}
+      onClick={e => e.stopPropagation()}
+    >
+      <span style={{ fontSize: '0.8125rem', color: '#6a6e73', marginRight: '0.5rem' }}>
+        EUS:
+      </span>
+      {availableMinors.map(minor => (
+        inBasketMinors.includes(minor) ? (
+          <Label key={minor} color="blue" isCompact style={{ marginRight: '0.375rem' }}>
+            {minor} ✓
+          </Label>
+        ) : (
+          <Button
+            key={minor}
+            variant="secondary"
+            size="sm"
+            style={{ marginRight: '0.375rem' }}
+            onClick={() => onAdd(minor)}
+          >
+            + {minor}
+          </Button>
+        )
+      ))}
     </div>
   );
 }
 
 // ── BundleCard ────────────────────────────────────────────────────────────────
 
-function BundleCard({ entry, arch, isSelected, isLocked, lockedBy, options, onToggle, onOptionsChange }) {
-  const handleInteract = () => {
-    if (!isLocked) onToggle(entry.id);
+function BundleCard({
+  entry, arch,
+  isStreamingSelected, isStreamingLocked, streamingLockedBy,
+  eusInstancesInBasket,
+  availableEUSMinors,
+  streamingOptions,
+  onAddStreaming, onRemoveStreaming, onAddEUS, onRemoveEUS, onOptionsChange,
+}) {
+  const handleCardClick = () => {
+    if (isStreamingLocked) return;
+    if (isStreamingSelected) onRemoveStreaming();
+    else onAddStreaming();
   };
+
+  const inBasketMinors = eusInstancesInBasket.map(s => s.eus_minor);
+  const hasAnyInstance  = isStreamingSelected || inBasketMinors.length > 0;
 
   return (
     <Card
-      isSelectable={!isLocked}
-      isSelected={isSelected || isLocked}
-      onClick={handleInteract}
-      style={{ marginBottom: '0.75rem', cursor: isLocked ? 'default' : 'pointer' }}
+      isSelectable={!isStreamingLocked}
+      isSelected={hasAnyInstance}
+      onClick={handleCardClick}
+      style={{
+        marginBottom: '0.75rem',
+        cursor: isStreamingLocked ? 'default' : 'pointer',
+      }}
     >
       <CardHeader>
         <Split hasGutter style={{ width: '100%', alignItems: 'flex-start' }}>
           <SplitItem>
             <Checkbox
               id={`select-${entry.id}-${arch}`}
-              isChecked={isSelected || isLocked}
-              isDisabled={isLocked}
-              onChange={handleInteract}
+              isChecked={isStreamingSelected || isStreamingLocked}
+              isDisabled={isStreamingLocked}
+              onChange={handleCardClick}
               onClick={e => e.stopPropagation()}
             />
           </SplitItem>
@@ -174,9 +262,9 @@ function BundleCard({ entry, arch, isSelected, isLocked, lockedBy, options, onTo
               {(entry.requires ?? []).map(r => (
                 <Label key={r} color="orange" isCompact>requires: {r}</Label>
               ))}
-              {isLocked && (
+              {isStreamingLocked && (
                 <Label color="blue" isCompact>
-                  required by: {[...lockedBy].join(', ')}
+                  required by: {[...streamingLockedBy].join(', ')}
                 </Label>
               )}
             </div>
@@ -187,14 +275,33 @@ function BundleCard({ entry, arch, isSelected, isLocked, lockedBy, options, onTo
         <p style={{ fontSize: '0.875rem', color: '#6a6e73', margin: 0 }}>
           {entry.description}
         </p>
-        {isSelected && entry.type === 'base' && (
-          <BundleOptions
+
+        {/* Streaming options: multi-select kickstart for base entries */}
+        {isStreamingSelected && entry.type === 'base' && (
+          <StreamingOptions
             entry={entry}
             arch={arch}
-            options={options ?? {}}
+            options={streamingOptions ?? {}}
             onChange={onOptionsChange}
           />
         )}
+
+        {/* EUS add buttons */}
+        <EUSMinorButtons
+          availableMinors={availableEUSMinors}
+          inBasketMinors={inBasketMinors}
+          onAdd={onAddEUS}
+        />
+
+        {/* EUS instance rows (read-only kickstart) */}
+        {eusInstancesInBasket.map(s => (
+          <EUSInstanceRow
+            key={s.eus_minor}
+            eus_minor={s.eus_minor}
+            isLocked={s.isLocked}
+            onRemove={() => onRemoveEUS(s.eus_minor)}
+          />
+        ))}
       </CardBody>
     </Card>
   );
@@ -208,49 +315,128 @@ function ArchPanel({ arch, catalog, selections, onSelectionChange, onNext }) {
   const [search, setSearch]         = useState('');
 
   const archSelections = selections.filter(s => s.arch === arch);
-  const selectedIds    = new Set(archSelections.map(s => s.id));
-  const optionsFor     = id => archSelections.find(s => s.id === id)?.options ?? {};
 
-  // Reverse index: base id → Set of currently-selected layered ids that require it.
+  // Instance presence index
+  const inBasket = useMemo(
+    () => new Set(archSelections.map(s => instanceKey(s.id, s.eus_minor))),
+    [archSelections]
+  );
+
+  const streamingInBasket = (id) => inBasket.has(instanceKey(id, null));
+  const eusInstancesFor   = (id) => archSelections.filter(s => s.id === id && (s.eus_minor ?? null) !== null);
+
+  // EUS base instances currently in the basket for this arch
+  const eusBaseInstances = useMemo(
+    () => archSelections.filter(s => {
+      const e = catalog.find(c => c.id === s.id);
+      return e?.type === 'base' && (s.eus_minor ?? null) !== null;
+    }),
+    [archSelections, catalog]
+  );
+
+  // Reverse dependency index: instanceKey → Set of instanceKeys that require it.
+  // Streaming layered locks streaming base; EUS layered locks same-minor EUS base.
   const requiredBy = useMemo(() => {
     const index = {};
     for (const s of archSelections) {
       const e = catalog.find(c => c.id === s.id);
       for (const rid of e?.requires ?? []) {
-        if (!index[rid]) index[rid] = new Set();
-        index[rid].add(s.id);
+        const k = instanceKey(rid, s.eus_minor);
+        if (!index[k]) index[k] = new Set();
+        index[k].add(instanceKey(s.id, s.eus_minor));
       }
     }
     return index;
   }, [archSelections, catalog]);
 
-  const toggle = (id) => {
+  const isInstanceLocked = (id, eus_minor) =>
+    (requiredBy[instanceKey(id, eus_minor)]?.size ?? 0) > 0;
+
+  // Returns human-readable entry names that hold a lock on the given instance.
+  const lockedByFor = (id, eus_minor) => {
+    const deps = requiredBy[instanceKey(id, eus_minor)];
+    if (!deps) return new Set();
+    return new Set(
+      [...deps].map(k => {
+        const [depId] = k.split('::');
+        const e = catalog.find(c => c.id === depId);
+        return e?.name ?? depId;
+      })
+    );
+  };
+
+  // ── Actions ──────────────────────────────────────────────────────────────────
+
+  const addStreaming = (id) => {
+    if (streamingInBasket(id)) return;
     const entry = catalog.find(e => e.id === id);
     if (!entry) return;
 
-    if (selectedIds.has(id)) {
-      // Locked bases cannot be deselected while dependents remain selected.
-      if (requiredBy[id]?.size > 0) return;
-      onSelectionChange(selections.filter(s => !(s.id === id && s.arch === arch)));
-      return;
-    }
-
-    // Auto-select all unsatisfied dependencies (recursive, base-first).
-    const depIds = collectRequirements(id, catalog, selectedIds);
+    const streamingIds = new Set(
+      archSelections.filter(s => (s.eus_minor ?? null) === null).map(s => s.id)
+    );
+    const depIds = collectStreamingRequirements(id, catalog, streamingIds);
     const depsToAdd = depIds.map(rid => {
       const req = catalog.find(e => e.id === rid);
-      return { id: rid, arch, options: buildDefaultOptions(req, arch) };
+      return { id: rid, arch, eus_minor: null, options: buildDefaultStreamingOptions(req, arch) };
     });
 
-    const defaults = buildDefaultOptions(entry, arch);
-    onSelectionChange([...selections, ...depsToAdd, { id, arch, options: defaults }]);
+    onSelectionChange([
+      ...selections,
+      ...depsToAdd,
+      { id, arch, eus_minor: null, options: buildDefaultStreamingOptions(entry, arch) },
+    ]);
   };
 
-  const setOptions = (id, options) => {
+  // EUS instances must be added explicitly; no auto-dependency resolution.
+  // The corresponding EUS base must already be in the basket before adding a layered EUS.
+  const addEUSInstance = (id, eus_minor) => {
+    if (inBasket.has(instanceKey(id, eus_minor))) return;
+    onSelectionChange([
+      ...selections,
+      { id, arch, eus_minor, options: buildDefaultEUSOptions(eus_minor) },
+    ]);
+  };
+
+  const removeInstance = (id, eus_minor) => {
+    if (isInstanceLocked(id, eus_minor)) return;
     onSelectionChange(
-      selections.map(s => s.id === id && s.arch === arch ? { ...s, options } : s)
+      selections.filter(s => !(
+        s.id === id &&
+        s.arch === arch &&
+        (s.eus_minor ?? null) === (eus_minor ?? null)
+      ))
     );
   };
+
+  const setStreamingOptions = (id, options) => {
+    onSelectionChange(
+      selections.map(s =>
+        s.id === id && s.arch === arch && (s.eus_minor ?? null) === null
+          ? { ...s, options }
+          : s
+      )
+    );
+  };
+
+  // ── Available EUS minors per catalog entry ────────────────────────────────────
+  // Base: all supported_minors from catalog.
+  // Layered: only EUS minors for which a required base EUS instance is in the basket.
+
+  const availableEUSMinorsFor = (entry) => {
+    if (entry.type === 'base') {
+      return entry.os?.eus?.available ? (entry.os.eus.supported_minors ?? []) : [];
+    }
+    const minors = new Set();
+    for (const rid of entry.requires ?? []) {
+      for (const s of eusBaseInstances) {
+        if (s.id === rid) minors.add(s.eus_minor);
+      }
+    }
+    return [...minors];
+  };
+
+  // ── Visible catalog entries ───────────────────────────────────────────────────
 
   const visible = useMemo(() => {
     const typeOrder = { base: 0, layered: 1, custom: 2 };
@@ -262,15 +448,12 @@ function ArchPanel({ arch, catalog, selections, onSelectionChange, onNext }) {
       )
       .filter(e => {
         if (filterType !== 'all' && e.type !== filterType) return false;
-        if (search && !e.name.toLowerCase().includes(search.toLowerCase()) &&
-                      !e.id.toLowerCase().includes(search.toLowerCase())) return false;
+        if (search &&
+            !e.name.toLowerCase().includes(search.toLowerCase()) &&
+            !e.id.toLowerCase().includes(search.toLowerCase())) return false;
         return true;
       });
   }, [catalog, arch, filterType, search]);
-
-  const selectedEntries = archSelections
-    .map(s => catalog.find(e => e.id === s.id))
-    .filter(Boolean);
 
   return (
     <Split hasGutter style={{ marginTop: '1rem' }}>
@@ -303,19 +486,33 @@ function ArchPanel({ arch, catalog, selections, onSelectionChange, onNext }) {
             <EmptyStateBody>No catalog entries match your filter.</EmptyStateBody>
           </EmptyState>
         ) : (
-          visible.map(entry => (
-            <BundleCard
-              key={entry.id}
-              entry={entry}
-              arch={arch}
-              isSelected={selectedIds.has(entry.id)}
-              isLocked={requiredBy[entry.id]?.size > 0}
-              lockedBy={requiredBy[entry.id] ?? new Set()}
-              options={optionsFor(entry.id)}
-              onToggle={toggle}
-              onOptionsChange={opts => setOptions(entry.id, opts)}
-            />
-          ))
+          visible.map(entry => {
+            const eusInBasket = eusInstancesFor(entry.id).map(s => ({
+              ...s,
+              isLocked: isInstanceLocked(entry.id, s.eus_minor),
+            }));
+            return (
+              <BundleCard
+                key={entry.id}
+                entry={entry}
+                arch={arch}
+                isStreamingSelected={streamingInBasket(entry.id)}
+                isStreamingLocked={isInstanceLocked(entry.id, null)}
+                streamingLockedBy={lockedByFor(entry.id, null)}
+                eusInstancesInBasket={eusInBasket}
+                availableEUSMinors={availableEUSMinorsFor(entry)}
+                streamingOptions={
+                  archSelections.find(s => s.id === entry.id && (s.eus_minor ?? null) === null)
+                    ?.options ?? {}
+                }
+                onAddStreaming={() => addStreaming(entry.id)}
+                onRemoveStreaming={() => removeInstance(entry.id, null)}
+                onAddEUS={(minor) => addEUSInstance(entry.id, minor)}
+                onRemoveEUS={(minor) => removeInstance(entry.id, minor)}
+                onOptionsChange={(opts) => setStreamingOptions(entry.id, opts)}
+              />
+            );
+          })
         )}
       </SplitItem>
 
@@ -334,21 +531,25 @@ function ArchPanel({ arch, catalog, selections, onSelectionChange, onNext }) {
               </p>
             ) : (
               <ul style={{ margin: 0, padding: 0, listStyle: 'none' }}>
-                {selectedEntries.map(entry => {
-                  const locked = requiredBy[entry.id]?.size > 0;
+                {archSelections.map(s => {
+                  const entry  = catalog.find(e => e.id === s.id);
+                  if (!entry) return null;
+                  const locked = isInstanceLocked(s.id, s.eus_minor);
+                  const label  = instanceLabel(entry, s.eus_minor);
+                  const key    = instanceKey(s.id, s.eus_minor);
                   return (
-                    <li key={entry.id} style={{
+                    <li key={key} style={{
                       display: 'flex',
                       justifyContent: 'space-between',
                       alignItems: 'center',
                       padding: '0.375rem 0',
                       borderBottom: '1px solid #f0f0f0',
                     }}>
-                      <span style={{ fontSize: '0.875rem' }}>{entry.name}</span>
+                      <span style={{ fontSize: '0.875rem' }}>{label}</span>
                       {locked ? (
                         <span
-                          title={`Required by: ${[...requiredBy[entry.id]].join(', ')}`}
-                          aria-label={`Locked — required by: ${[...requiredBy[entry.id]].join(', ')}`}
+                          title={`Required by: ${[...lockedByFor(s.id, s.eus_minor)].join(', ')}`}
+                          aria-label={`Locked — required by: ${[...lockedByFor(s.id, s.eus_minor)].join(', ')}`}
                           style={{ color: '#6a6e73', padding: '0 0.375rem', cursor: 'help' }}
                         >
                           🔒
@@ -357,8 +558,8 @@ function ArchPanel({ arch, catalog, selections, onSelectionChange, onNext }) {
                         <Button
                           variant="plain"
                           size="sm"
-                          onClick={() => toggle(entry.id)}
-                          aria-label={`Remove ${entry.name}`}
+                          onClick={() => removeInstance(s.id, s.eus_minor)}
+                          aria-label={`Remove ${label}`}
                         >
                           ✕
                         </Button>
@@ -387,7 +588,7 @@ function ArchPanel({ arch, catalog, selections, onSelectionChange, onNext }) {
 
 // ── SOEView ───────────────────────────────────────────────────────────────────
 
-export default function SOEView({ catalog, selections, onChange, onNext, onAlert }) {
+export default function SOEView({ catalog, selections, onChange, onNext }) {
   const archTabs = useMemo(() => deriveArchTabs(catalog), [catalog]);
   const [activeTab, setActiveTab] = useState(0);
 
@@ -424,15 +625,4 @@ export default function SOEView({ catalog, selections, onChange, onNext, onAlert
       </Tabs>
     </div>
   );
-}
-
-// ── Helpers ───────────────────────────────────────────────────────────────────
-
-function buildDefaultOptions(entry, arch) {
-  if (entry.type !== 'base') return {};
-  const archDef = (entry.os?.architectures ?? []).find(a => a.id === arch);
-  return {
-    kickstart_version: archDef?.kickstart_default ?? '',
-    eus_enabled: false,
-  };
 }

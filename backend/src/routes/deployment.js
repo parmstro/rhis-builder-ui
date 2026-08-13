@@ -79,8 +79,8 @@ router.post('/export', async (req, res) => {
     try {
       const deployDir = join(DEPLOYMENT_PATH, domain);
       await mkdir(deployDir, { recursive: true });
-      await writeFile(join(deployDir, 'inventory_basevars.yml'), basevarsYaml, 'utf8');
-      await writeFile(join(deployDir, 'soe_selections.yml'), selectionsYaml, 'utf8');
+      await writeFile(join(deployDir, `${domain}_inventory_basevars.yml`), basevarsYaml, 'utf8');
+      await writeFile(join(deployDir, `${domain}_soe_selections.yml`), selectionsYaml, 'utf8');
       // ui_session.yml preserves the raw session structure for exact round-trip loading.
       await writeFile(join(deployDir, 'ui_session.yml'),
         toYaml({ site_config: site, components_config: components, soe_selections: selections }),
@@ -93,12 +93,18 @@ router.post('/export', async (req, res) => {
     }
   } else {
     // Return file contents for browser download
+    const basevarsFilename = domain
+      ? `${domain}_inventory_basevars.yml`
+      : 'inventory_basevars.yml';
+    const selectionsFilename = domain
+      ? `${domain}_soe_selections.yml`
+      : 'soe_selections.yml';
     res.json({
       ok: true,
       written: false,
       files: {
-        'inventory_basevars.yml': basevarsYaml,
-        'soe_selections.yml':     selectionsYaml,
+        [basevarsFilename]: basevarsYaml,
+        [selectionsFilename]: selectionsYaml,
       },
     });
   }
@@ -132,6 +138,8 @@ function buildSoeSelections(selections) {
   return {
     soe_selections: selections.map(s => ({
       id: s.id,
+      ...(s.arch                          ? { arch: s.arch }           : {}),
+      ...(s.eus_minor != null             ? { eus_minor: s.eus_minor } : {}),
       ...(s.options ?? {}),
     })),
   };
